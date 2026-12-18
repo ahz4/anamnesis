@@ -107,7 +107,32 @@ Implementation: Python, standard library only, under about 1,000 lines for v0.1.
 
 **Each project keeps its own ID card and allergy list.** When a new project starts, the assistant proposes the patient's most recent card and allergies as the starting point and asks whether the patient wants changes. Accepted changes apply only to the new project; the card in the older project is untouched. A copy, once made, is independent.
 
-To find the most recent card, the assistant keeps a small local registry of projects (name, path, last used) in the patient's home folder. It contains paths only, never chart content.
+**The patient has a main folder** (`~/.anamnesis/`) with one subfolder per project. The ID card and allergies exist in two places:
+
+```
+~/.anamnesis/                      the patient's main folder
+  projects/
+    dental-app/
+      id-card/
+        2026-12-19.md              every saved variation, by date
+        2026-03-02.md
+      allergies/
+        2026-12-19.md
+    journal-app/
+      id-card/
+        2026-11-05.md
+      allergies/
+        2026-11-05.md
+
+<project>/.anamnesis/
+  id-card.md                       only the final, current version for this project
+  allergies.md
+```
+
+- **Main folder:** the full history of every variation, by date and project.
+- **Project folder:** only the current ID card and allergies for that project.
+- **Starting a new project:** the assistant picks the newest dated card across all projects in the main folder and proposes it.
+- **Saving a change:** writes the new current version in the project folder and a dated copy in the main folder.
 
 **The ID card is frozen between checkpoints.** The doctor treats it as true and never edits it silently.
 
