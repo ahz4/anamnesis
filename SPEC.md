@@ -144,6 +144,8 @@ Implementation: Python, standard library only, under about 1,000 lines for v0.1.
 
 **Allergies** follow a stricter rule. They change anytime, but only when the patient states it explicitly. The doctor never infers, adds or removes an allergy.
 
+**The ID card and allergies apply at every depth.** The doctor may be working in any subfolder of the project (`src/ui/`, `docs/`) or reading any subfolder of the chart (`chart/teeth/`). The assistant finds the project's `.anamnesis/` by walking up from the current folder until it finds one, the way git finds its repository, so the card and allergies are handed over and enforced no matter how deep the doctor is working. If a project folder contains another folder with its own `.anamnesis/`, the nearest one wins.
+
 ## 7. Training
 
 Three layers:
