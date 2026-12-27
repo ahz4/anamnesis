@@ -484,5 +484,79 @@ class TestPrepAndWalkUp(Base):
         self.assertIsNotNone(A.latest_card("id-card"))
 
 
+class TestSearchMisses(Base):
+    def setUp(self):
+        super().setUp()
+        self.root = self.project()
+        cli("file", "teeth/molar", "Lower left molar hurts on cold drinks", cwd=self.root)
+
+    def test_plain_search_misses_a_different_wording(self):
+        self.assertIn("Nothing found", cli("find", "tooth pain", cwd=self.root)[1])
+
+    def test_keywords_added_at_write_time_make_it_findable(self):
+        cli("file", "teeth/molar", "Also hurts when chewing", "--keywords", "toothache, tooth pain", cwd=self.root)
+        out = cli("find", "any tooth pain?", cwd=self.root)[1]
+        self.assertIn("chart/teeth/molar.md", out)
+        self.assertIn("Keywords: toothache, tooth pain", out)
+
+    def test_keywords_merge_without_duplicates_and_can_be_added_alone(self):
+        cli("file", "teeth/molar", "--keywords", "toothache, Tooth Pain", cwd=self.root)
+        cli("file", "teeth/molar", "--keywords", "toothache", "--keywords", "dental ache", cwd=self.root)
+        page = (self.root / ".anamnesis" / "chart" / "teeth" / "molar.md").read_text()
+        self.assertIn("Keywords: toothache, Tooth Pain, dental ache", page)
+        self.assertEqual(page.count("Lower left molar"), 1)
+
+    def test_filing_nothing_is_refused(self):
+        code, _, err = cli("file", "teeth/molar", cwd=self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("at least one", err)
+
+    def test_keywords_are_guarded(self):
+        cli("file", "teeth/molar", "--keywords", "password hunter2", cwd=self.root)
+        every = "".join(f.read_text() for f in (self.root / ".anamnesis").rglob("*.md"))
+        self.assertNotIn("hunter2", every)
+
+    def test_several_wordings_in_one_search(self):
+        out = cli("find", "tooth pain", "molar hurts", cwd=self.root)[1]
+        self.assertIn("chart/teeth/molar.md", out)
+
+    def test_found_by_a_later_wording_offers_to_remember_the_pair(self):
+        out = cli("find", "tooth pain", "molar hurts", cwd=self.root)[1]
+        self.assertIn('synonym add "tooth pain" "molar hurts"', out)
+
+    def test_a_miss_tells_the_doctor_what_to_try_before_asking_the_patient(self):
+        out = cli("find", "tooth pain", cwd=self.root)[1]
+        for needle in ("Nothing found for: pain, tooth", "other ways of saying it", "--records",
+                       "synonym add", "ask the patient"):
+            self.assertIn(needle, out)
+
+    def test_remembered_synonym_fixes_the_same_question_next_time(self):
+        cli("synonym", "add", "tooth pain", "molar hurts", cwd=self.root)
+        self.assertIn("chart/teeth/molar.md", cli("find", "tooth pain", cwd=self.root)[1])
+        self.assertIn("chart/teeth/molar.md", cli("find", "my tooth pain last week", cwd=self.root)[1])
+        self.assertTrue((self.root / ".anamnesis" / "synonyms.md").exists())
+
+    def test_synonym_groups_merge_and_list(self):
+        cli("synonym", "add", "tooth pain", "toothache", cwd=self.root)
+        cli("synonym", "add", "toothache", "dental ache", cwd=self.root)
+        cli("synonym", "add", "gum disease", "periodontitis", cwd=self.root)
+        listed = cli("synonym", "list", cwd=self.root)[1].strip().splitlines()
+        self.assertEqual(len(listed), 2)
+        self.assertIn("tooth pain", listed[1] if "tooth" in listed[1] else listed[0])
+        self.assertTrue(any({"tooth pain", "toothache", "dental ache"} <= set(l.split(" = ")) for l in listed))
+
+    def test_a_synonym_needs_two_phrases(self):
+        self.assertEqual(cli("synonym", "add", "alone", cwd=self.root)[0], 1)
+
+    def test_ranking_prefers_the_page_that_fits_a_whole_wording(self):
+        cli("file", "teeth/habits", "Sips cold tea daily", cwd=self.root)
+        out = cli("find", "cold drinks hurt", cwd=self.root)[1]
+        self.assertLess(out.index("chart/teeth/molar.md"), out.index("chart/teeth/habits.md"))
+
+    def test_file_tip_nudges_for_keywords_only_when_missing(self):
+        self.assertIn("--keywords", cli("file", "x", "a note", cwd=self.root)[1])
+        self.assertNotIn("Tip:", cli("file", "y", "a note", "--keywords", "k", cwd=self.root)[1])
+
+
 if __name__ == "__main__":
     unittest.main()

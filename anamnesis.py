@@ -428,7 +428,7 @@ def clean_topic(topic: str) -> str:
     return "/".join(parts)
 
 
-META = re.compile(r"^(Status|Also check):\s*(.*)$")
+META = re.compile(r"^(Status|Also check|Keywords):\s*(.*)$")
 
 
 def parse_page(text: str, title: str):
@@ -452,7 +452,7 @@ def parse_page(text: str, title: str):
 
 def render_page(page) -> str:
     out = [f"# {page['title']}"]
-    for k in ("Status", "Also check"):
+    for k in ("Status", "Also check", "Keywords"):
         if page["meta"].get(k):
             out.append(f"{k}: {page['meta'][k]}")
     out.append("")
@@ -480,35 +480,63 @@ def rebuild_index(p: Project):
     write_atomic(p.dir / "index.md", "\n".join(lines) + "\n")
 
 
-def file_note(p: Project, topic, text, status=None, also=None, replace=None,
-              reason=None, quote=None, source=None, assumption=False):
+def merge_list(have: str, new) -> str:
+    items = [x.strip() for x in have.split(",") if x.strip()]
+    low = [x.lower() for x in items]
+    for n in new or []:
+        n = clean(n).strip()
+        if n and n.lower() not in low:
+            items.append(n)
+            low.append(n.lower())
+    return ", ".join(items)
+
+
+def split_keywords(values):
+    return [k.strip() for v in values or [] for k in v.split(",") if k.strip()]
+
+
+def file_note(p: Project, topic, text=None, status=None, also=None, replace=None,
+              reason=None, quote=None, source=None, assumption=False, keywords=None):
     topic = clean_topic(topic)
-    text = clean(text)
+    keywords = split_keywords(keywords)
+    if text is None and not (status or also or keywords):
+        die("Give a note, or at least one of --status, --also-check, --keywords.")
+    text = clean(text) if text is not None else None
     path = p.dir / "chart" / f"{topic}.md"
     page = parse_page(read_text(path), topic.split("/")[-1].replace("-", " ").replace("_", " ").capitalize())
     old = None
     if replace:
+        if text is None:
+            die("--replace needs a new note to replace it with.")
         hits = [b for b in page["bullets"] if replace.lower() in b[0].lower()]
         if len(hits) != 1:
             die(f"'{replace}' matches {len(hits)} lines on this page; use words that match exactly one.")
         old = hits[0]
-    entry = f"## {now_hm()} chart note: {topic}\n{text}\n"
+    entry = f"## {now_hm()} chart note: {topic}\n"
+    if text is not None:
+        entry += f"{text}\n"
+    else:
+        entry += "(page details updated)\n"
     if quote:
         entry += f"Patient said: {clean(quote)}\n"
     if old:
         entry += f"Replaces: {clean(old[0][2:])}\n"
     if reason:
         entry += f"Reason: {clean(reason)}\n"
+    if keywords:
+        entry += f"Keywords: {', '.join(clean(k) for k in keywords)}\n"
     rec, line = append_record(p, entry)
     src = clean(source) if source else (None if assumption else f"{rec}, line {line}")
     if old:
         page["bullets"].remove(old)
-    page["bullets"].append([f"- {text}", f"  source: {src or 'AI assumption'}"])
+    if text is not None:
+        page["bullets"].append([f"- {text}", f"  source: {src or 'AI assumption'}"])
     if status:
         page["meta"]["Status"] = clean(status)
     if also:
-        have = [x.strip() for x in page["meta"].get("Also check", "").split(",") if x.strip()]
-        page["meta"]["Also check"] = ", ".join(have + [a for a in also if a not in have])
+        page["meta"]["Also check"] = merge_list(page["meta"].get("Also check", ""), also)
+    if keywords:
+        page["meta"]["Keywords"] = merge_list(page["meta"].get("Keywords", ""), keywords)
     write_atomic(path, render_page(page))
     rebuild_index(p)
     return p.rel(path), src or "AI assumption"
@@ -525,10 +553,57 @@ def block_is_private(p: Project, lines, i: int) -> bool:
     return False
 
 
-def find(p: Project, query: str, records=False, limit=5, per_file=6):
-    terms = stems(query)
-    if not terms:
+def load_synonyms(p: Project):
+    groups = []
+    for line in read_text(p.dir / "synonyms.md").splitlines():
+        if line.startswith("- "):
+            g = [x.strip() for x in line[2:].split("=") if x.strip()]
+            if len(g) >= 2:
+                groups.append(g)
+    return groups
+
+
+def synonym_add(p: Project, phrases):
+    new = [clean(x).strip() for x in phrases if x and x.strip()]
+    if len(new) < 2:
+        die("A synonym needs at least two phrases, for example: synonym add \"tooth pain\" \"toothache\"")
+    groups, merged = load_synonyms(p), list(new)
+    keep = []
+    for g in groups:
+        if {norm(x) for x in g} & {norm(x) for x in new}:
+            merged = g + [x for x in merged if norm(x) not in {norm(y) for y in g}]
+        else:
+            keep.append(g)
+    keep.append(merged)
+    text = "# Synonyms\n\nDifferent ways of saying the same thing. Search treats each line as one idea.\n\n"
+    write_atomic(p.dir / "synonyms.md", text + "".join("- " + " = ".join(g) + "\n" for g in keep))
+    return merged
+
+
+def expand_phrasings(p: Project, phrasings):
+    """The doctor's phrasings, plus every synonym of any phrase they contain."""
+    out = list(phrasings)
+    seen = {norm(x) for x in out}
+    for g in load_synonyms(p):
+        for ph in phrasings:
+            sp = stems(ph)
+            for m in g:
+                sm = stems(m)
+                if sm and sm <= sp:
+                    for other in g:
+                        if norm(other) not in seen:
+                            seen.add(norm(other))
+                            out.append(other)
+    return out
+
+
+def search(p: Project, phrasings, records=False, limit=5):
+    """Ranked hits. Each phrasing is an alternative way to ask; a page matching any of them counts."""
+    originals = [stems(x) for x in phrasings]
+    sets = [s for s in (stems(x) for x in expand_phrasings(p, phrasings)) if s]
+    if not sets:
         die("Give me at least one meaningful word to search for.")
+    terms = set().union(*sets)
 
     def scan(files):
         hits = []
@@ -541,11 +616,12 @@ def find(p: Project, query: str, records=False, limit=5, per_file=6):
                        if stems(l) & terms and not (rel.startswith("records/") and block_is_private(p, lines, i))]
             if matched:
                 got = set().union(*[stems(l) for _, l in matched]) & terms
-                hits.append((len(got), len(matched), rel, lines, matched))
-        hits.sort(key=lambda h: (-h[0], -h[1], h[2]))
+                best = max(len(got & s) / len(s) for s in sets)
+                hits.append({"best": best, "got": got, "rel": rel, "lines": lines, "matched": matched})
+        hits.sort(key=lambda h: (-h["best"], -len(h["got"]), -len(h["matched"]), h["rel"]))
         return hits[:limit]
 
-    hits, out = [], []
+    hits, from_records = [], False
     if not records:
         hits = scan(chart_files(p))
     if records or not hits:
@@ -553,22 +629,47 @@ def find(p: Project, query: str, records=False, limit=5, per_file=6):
         if records:
             recs += sorted((p.dir / "records").glob("*.txt"))
         hits = scan(recs)
-        out.append("(searching the word-for-word records)" if hits else "")
-    for got, _, rel, lines, matched in hits:
-        out.append(f"{rel}  ({got}/{len(terms)} terms)")
-        if rel.startswith("chart/"):  # a chart page is short: hand over all of it, with its sources
-            body = [l for l in lines if l.strip()]
+        from_records = bool(hits)
+    return {"hits": hits, "terms": terms, "originals": originals, "from_records": from_records}
+
+
+def find(p: Project, queries, records=False, per_file=6):
+    queries = [queries] if isinstance(queries, str) else list(queries)
+    res = search(p, queries, records=records)
+    hits = res["hits"]
+    if not hits:
+        shown = " ".join(f'"{q}"' for q in queries)
+        words = ", ".join(sorted(res["terms"]))
+        return (f"Nothing found for: {words}.\n"
+                "Before asking the patient:\n"
+                f'  1. Try other ways of saying it, in ONE call: find {shown} "another wording" "a third wording"\n'
+                f'  2. Search the word-for-word records: find {shown} --records\n'
+                f'  3. If a rewording works, remember it: synonym add "{queries[0]}" "what worked"\n'
+                "If still nothing, ask the patient.")
+    out = ["(searching the word-for-word records)"] if res["from_records"] else []
+    for h in hits:
+        out.append(f"{h['rel']}  (matched: {', '.join(sorted(h['got']))})")
+        if h["rel"].startswith("chart/"):  # a chart page is short: hand over all of it, with its sources
+            body = [l for l in h["lines"] if l.strip()]
             out += [f"  {l}" for l in body[: per_file * 5]]
             if len(body) > per_file * 5:
                 out.append("  ...")
             continue
-        for k, (no, l) in enumerate(matched):
+        for k, (no, l) in enumerate(h["matched"]):
             if k >= per_file:
                 out.append("  ...")
                 break
             out.append(f"  L{no}: {l.strip()}")
-    out = [l for l in out if l != ""]
-    return "\n".join(out) if out else "Nothing found. If it matters, ask the patient."
+    orig = res["originals"]
+    if len(queries) > 1 and orig[0]:
+        covered = [any(h["got"] >= s for h in hits) for s in orig]
+        if not covered[0]:
+            for j in range(1, len(orig)):
+                if covered[j]:
+                    out.append(f'\nThis was found by "{queries[j]}", not by "{queries[0]}". '
+                               f'Remember it: synonym add "{queries[0]}" "{queries[j]}"')
+                    break
+    return "\n".join(out)
 
 
 # ---------------------------------------------------------------- allergies, flag, manual
@@ -702,7 +803,7 @@ def prep(p: Project) -> str:
         "\n== Last visit ==", cap(read_text(p.dir / "last-visit.md").strip() or "(none yet)", room, "see last-visit.md"),
         "\n== Manual ==", cap(read_text(p.dir / "manual.md").strip() or "(none yet)", room, "see manual.md"),
         "\n== Index ==", cap(idx.strip() or "(empty chart)", room, "see index.md"),
-        "\nLook things up with: find \"question\". Do not read whole folders.",
+        "\nLook things up with: find \"question\" [\"other wording\" ...]. Do not read whole folders.",
     ]
     return fixed + "\n" + "\n".join(tail)
 
@@ -763,12 +864,13 @@ def build_parser():
     sub.add_parser("prep", help="print the briefing for the doctor")
     s = sub.add_parser("status", help="show state; --unwritten exits 1 if the last visit is not written up")
     s.add_argument("--unwritten", action="store_true")
-    s = sub.add_parser("find", help="search the chart (or the records)")
-    s.add_argument("query")
+    s = sub.add_parser("find", help="search the chart; give several wordings of the question to widen the net")
+    s.add_argument("query", nargs="+")
     s.add_argument("--records", action="store_true")
     s = sub.add_parser("file", help="chart a note with its source")
     s.add_argument("topic")
-    s.add_argument("text")
+    s.add_argument("text", nargs="?")
+    s.add_argument("--keywords", action="append", help="other ways someone might search for this, comma separated")
     s.add_argument("--status")
     s.add_argument("--also-check", action="append", dest="also")
     s.add_argument("--replace")
@@ -776,6 +878,9 @@ def build_parser():
     s.add_argument("--quote")
     s.add_argument("--source")
     s.add_argument("--assumption", action="store_true")
+    s = sub.add_parser("synonym", help="synonym add \"tooth pain\" \"toothache\" | synonym list")
+    s.add_argument("action", choices=["add", "list"])
+    s.add_argument("phrases", nargs="*")
     s = sub.add_parser("visit", help="visit close \"summary\"")
     s.add_argument("action", choices=["close"])
     s.add_argument("summary")
@@ -836,8 +941,16 @@ def run(a) -> int:
         print(find(p, a.query, records=a.records))
     elif a.cmd == "file":
         touch_usage(p)
-        rel, src = file_note(p, a.topic, a.text, a.status, a.also, a.replace, a.reason, a.quote, a.source, a.assumption)
+        rel, src = file_note(p, a.topic, a.text, a.status, a.also, a.replace, a.reason, a.quote,
+                             a.source, a.assumption, a.keywords)
         print(f"Filed to {rel}\n  source: {src}")
+        if a.text and not a.keywords:
+            print('Tip: add --keywords "other ways to say this" so a future search finds it.')
+    elif a.cmd == "synonym":
+        if a.action == "list":
+            print("\n".join(" = ".join(g) for g in load_synonyms(p)) or "(none yet)")
+        else:
+            print("Remembered: " + " = ".join(synonym_add(p, a.phrases)))
     elif a.cmd == "visit":
         close_visit(p, a.summary)
         print("Visit written up.")
