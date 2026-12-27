@@ -49,6 +49,7 @@ Plain Markdown files, one topic per file, readable by any AI and by the person.
   allergies.md      what must never be done
   last-visit.md     where the previous visit ended
   manual.md         what the patient has taught the assistant
+  synonyms.md       different ways of saying the same thing, learned from search misses
   chart/            current truth, one file per topic, may nest
   records/          every visit, word for word, never edited
   tools/            tools the assistant built for itself (with consent)
@@ -91,6 +92,13 @@ One assistant with five duties. It is split into more than one only if testing s
 | File | `file` | During the visit when something worth recording happens, and as a safety net before the session closes |
 | Guard | `guard` | Automatically before anything is saved |
 | Flag | `flag` | Before a plan is presented, and before an action is carried out |
+
+Search matches words, not meaning, so the design reduces misses in four ways:
+
+- **Keywords at write time.** When filing a note, the doctor adds other ways someone might search for it (`--keywords`). They are stored on the chart page and searched like any other text.
+- **Several wordings per search.** `find "tooth pain" "toothache"` counts a hit on any wording.
+- **A useful miss.** When nothing is found, the assistant lists the words that matched nothing and tells the doctor to try other wordings and the records before asking the patient.
+- **A synonym list that grows.** When a rewording finds what the first wording missed, the assistant offers to remember the pair in `synonyms.md`.
 
 Guard rules:
 

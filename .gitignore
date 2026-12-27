@@ -1,0 +1,6 @@
+# A patient chart must never be committed by accident
+.anamnesis/
+
+__pycache__/
+*.pyc
+.tmp-*.part
